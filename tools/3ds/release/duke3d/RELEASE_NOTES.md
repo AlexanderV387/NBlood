@@ -22,6 +22,7 @@ Copy `DUKE3D.GRP` to `/3ds/eduke32/` (game data is not included: use your own co
 - **Controls:** 3DS defaults (R/ZR fire, A open, B run, L jump, ZL crouch, X/Y weapons, SELECT map, inventory on the D-pad), touch turning, three run modes, and a 3DS Buttons page to change them.
 - **Cheats** typed on the on-screen keyboard; the Cheats menu lists them all.
 - Settings, saves and the log are kept in `/3ds/eduke32/`.
+- Known issue: saving a game is very slow.
 
 ## Known issues
 

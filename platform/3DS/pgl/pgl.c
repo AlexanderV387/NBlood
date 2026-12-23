@@ -124,9 +124,17 @@ typedef struct
 
 static bool initialized;
 static C3D_RenderTarget *target;
+// Stereo 3D (pglSetStereo): the right eye's target, the same size as the
+// left one (target); and which eye the draws go to (pglDrawEye). With
+// PGL_EYE_BOTH every draw is made in both targets: the HUD, the menus.
+static C3D_RenderTarget *target_right;
+static bool stereo, want_stereo;
+static int draw_eye = PGL_EYE_BOTH;
 static DVLB_s *shader_dvlb;
 static shaderProgram_s shader;
-static int u_mvp, u_modelview, u_texgen, u_texmtx, u_texgen_on;
+static int u_mvp, u_modelview, u_texgen, u_texmtx, u_texgen_on, u_stereo;
+// The stereo uniform (pglStereoNear): x, y, 1 / near w.
+static float stereo_near[3];
 
 
 static bool in_frame;
@@ -580,6 +588,67 @@ static void ReportHang(void)
   PrintDrawLog();
 }
 
+// ==========================================================================
+// Stereo 3D: the target draws go to, and draws made in both
+
+// The target the draws go to: the right eye's only with pglDrawEye's
+// PGL_EYE_RIGHT; with PGL_EYE_BOTH the left one, each draw then made
+// again in the right one (DrawArrays).
+static C3D_RenderTarget *EyeTarget(void)
+{
+  return stereo && draw_eye == PGL_EYE_RIGHT ? target_right : target;
+}
+
+// The viewport and scissor last given to citro3d: C3D_FrameDrawOn resets
+// them, and a draw made in both targets switches between them.
+static int gpu_viewport[4];
+static int gpu_scissor[4];
+static bool gpu_scissor_on;
+
+static void SetViewportRec(int x, int y, int w, int h)
+{
+  C3D_SetViewport(x, y, w, h);
+  gpu_viewport[0] = x;
+  gpu_viewport[1] = y;
+  gpu_viewport[2] = w;
+  gpu_viewport[3] = h;
+  gpu_scissor_on = false; // (C3D_SetViewport turns it off)
+}
+
+static void SetScissorRec(int x1, int y1, int x2, int y2)
+{
+  C3D_SetScissor(GPU_SCISSOR_NORMAL, x1, y1, x2, y2);
+  gpu_scissor[0] = x1;
+  gpu_scissor[1] = y1;
+  gpu_scissor[2] = x2;
+  gpu_scissor[3] = y2;
+  gpu_scissor_on = true;
+}
+
+static void ReapplyViewport(void)
+{
+  C3D_SetViewport(gpu_viewport[0], gpu_viewport[1], gpu_viewport[2], gpu_viewport[3]);
+
+  if (gpu_scissor_on)
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, gpu_scissor[0], gpu_scissor[1], gpu_scissor[2], gpu_scissor[3]);
+}
+
+// A draw, in both eyes' targets with stereo and PGL_EYE_BOTH (the same
+// states and vertices; only the framebuffer changes).
+static void DrawArrays(GPU_Primitive_t primitive, int first, int count)
+{
+  C3D_DrawArrays(primitive, first, count);
+
+  if (stereo && draw_eye == PGL_EYE_BOTH)
+  {
+    C3D_FrameDrawOn(target_right);
+    ReapplyViewport();
+    C3D_DrawArrays(primitive, first, count);
+    C3D_FrameDrawOn(target);
+    ReapplyViewport();
+  }
+}
+
 // Starts a citro3d frame once the GPU is done with the last one (and, with
 // sync, at the screen's pace). A GPU that never finishes (a command it
 // cannot do) is reported in the log instead of a silent wait.
@@ -620,14 +689,20 @@ static void BeginFrame(void)
   // (between 30 and 60).
   // The width asked for (pglSetWide): a new target, once the GPU is done
   // with the old one.
-  if (want_x_scale != x_scale && !Closing())
+  // Stereo 3D (pglSetStereo) and the wide mode exclude each other: with
+  // stereo the top screen is 400x240, and the right eye has its own target.
+  if (((want_stereo ? 1 : want_x_scale) != x_scale || want_stereo != stereo) && !Closing())
   {
     C3D_RenderTarget *old = target;
 
     StartFrame(false);
     C3D_FrameEnd(0);
     C3D_RenderTargetDelete(old);
-    x_scale = want_x_scale;
+    if (target_right)
+      C3D_RenderTargetDelete(target_right);
+    target_right = NULL;
+    stereo = false;
+    x_scale = want_stereo ? 1 : want_x_scale;
 
     if (!MakeTarget())
     {
@@ -635,6 +710,21 @@ static void BeginFrame(void)
       x_scale = want_x_scale = x_scale == 2 ? 1 : 2;
       MakeTarget();
     }
+
+    if (want_stereo && x_scale == 1)
+    {
+      target_right = C3D_RenderTargetCreate(TOP_HEIGHT, TARGET_WIDTH, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+      stereo = target_right != NULL;
+
+      if (!stereo)
+      {
+        printf("pgl: no room for the right eye's target: no stereo 3D\n");
+        want_stereo = false;
+      }
+    }
+
+    gfxSet3D(stereo);
+    printf("pgl: stereo 3D %s\n", stereo ? "on" : "off");
 
     printf("pgl: the top screen at %dx240\n", TARGET_WIDTH);
     viewport_dirty = true;
@@ -646,6 +736,7 @@ static void BeginFrame(void)
   StartFrame(work_us < SYNC_WORK_US && !Closing());
   wait_ticks += svcGetSystemTick() - start;
   stat_wait_ticks += svcGetSystemTick() - start;
+  draw_eye = PGL_EYE_BOTH; // the clears, the background: in both
   C3D_FrameDrawOn(target);
 
   if (frame_number <= 3)
@@ -680,11 +771,13 @@ static void FinishDrawing(void)
   if (in_frame)
   {
     target->used = false; // no transfer to the screen
+    if (target_right)
+      target_right->used = false;
     C3D_FrameEnd(0);
   }
 
   StartFrame(false);
-  C3D_FrameDrawOn(target);
+  C3D_FrameDrawOn(EyeTarget());
 
   if (!in_frame)
   {
@@ -769,13 +862,13 @@ static void ApplyViewport(void)
 {
   const int *r = desired.viewport;
 
-  C3D_SetViewport(r[0], r[1], r[2], r[3]);
+  SetViewportRec(r[0], r[1], r[2], r[3]);
 
   // C3D_SetViewport turns the scissor test off.
   if (desired.scissor_on)
   {
     r = desired.scissor;
-    C3D_SetScissor(GPU_SCISSOR_NORMAL, r[0], r[1], r[0] + r[2], r[1] + r[3]);
+    SetScissorRec(r[0], r[1], r[0] + r[2], r[1] + r[3]);
   }
 }
 
@@ -1216,7 +1309,10 @@ static void CommitStates(void)
   const unsigned changes = pending_changes;
 
   if (changes & CHANGE_MVP)
+  {
     UploadMatrix(u_mvp, desired.mvp);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_stereo, stereo_near[0], stereo_near[1], stereo_near[2], 0);
+  }
 
   if (changes & CHANGE_TEXMTX)
     UploadMatrix(u_texmtx, desired.texmtx);
@@ -1288,7 +1384,7 @@ static vertex_t *ReserveVertices(int count)
 // A draw with the applied states.
 static void Draw(GPU_Primitive_t primitive, int first, int count)
 {
-  C3D_DrawArrays(primitive, first, count);
+  DrawArrays(primitive, first, count);
   ++frame_draws;
   ++stat_draws;
 
@@ -1301,7 +1397,7 @@ static void Draw(GPU_Primitive_t primitive, int first, int count)
   {
     C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
     C3D_DepthTest(true, applied.fragment.depth_func, GPU_WRITE_DEPTH);
-    C3D_DrawArrays(primitive, first, count);
+    DrawArrays(primitive, first, count);
     ++frame_draws;
 
     // The fog and the depth test as they were, at the next draw.
@@ -1689,6 +1785,60 @@ void pglSetWide(bool wide)
   want_x_scale = wide ? 2 : 1;
 }
 
+void pglSetStereo(bool on)
+{
+  want_stereo = on;
+}
+
+bool pglStereo(void)
+{
+  // The state the next frame begins with (BeginFrame applies it).
+  return initialized && !Closing() && (in_frame ? stereo : want_stereo);
+}
+
+bool pglDrawEye(int eye)
+{
+  if (!initialized || Closing())
+    return false;
+
+  BeginFrame(); // (applies pglSetStereo)
+
+  if (!stereo)
+    eye = PGL_EYE_BOTH;
+
+  if (eye != draw_eye)
+  {
+    FlushBatch();
+    draw_eye = eye;
+    C3D_FrameDrawOn(EyeTarget());
+    ReapplyViewport();
+  }
+
+  return stereo;
+}
+
+void pglStereoNear(float shift, float near_w)
+{
+  // The screen's x is the target's -y (screen_fix); in the GPU's clip
+  // space, W_SCALE times larger.
+  const float x = 0.f, y = -shift * W_SCALE;
+  const float z = near_w > 0.f ? 1.f / (near_w * W_SCALE) : 0.f;
+
+  if (stereo_near[0] == x && stereo_near[1] == y && stereo_near[2] == z)
+    return;
+
+  FlushBatch(); // (the waiting draws with the last value)
+  stereo_near[0] = x;
+  stereo_near[1] = y;
+  stereo_near[2] = z;
+
+  if (initialized && !Closing())
+  {
+    BeginFrame();
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_stereo, x, y, z, 0);
+  }
+}
+
 bool pglCreateContext(void)
 {
   int k;
@@ -1719,6 +1869,7 @@ bool pglCreateContext(void)
   u_texgen = shaderInstanceGetUniformLocation(shader.vertexShader, "texgen");
   u_texmtx = shaderInstanceGetUniformLocation(shader.vertexShader, "texmtx");
   u_texgen_on = shaderInstanceGetUniformLocation(shader.vertexShader, "texgen_on");
+  u_stereo = shaderInstanceGetUniformLocation(shader.vertexShader, "stereo");
 
 
   vertices = linearAlloc(VERTEX_BUFFER_SIZE);
@@ -1770,6 +1921,8 @@ void pglDeleteContext(void)
   if (in_frame)
   {
     target->used = false;
+    if (target_right)
+      target_right->used = false;
     C3D_FrameEnd(0);
     in_frame = false;
   }
@@ -1777,6 +1930,10 @@ void pglDeleteContext(void)
   C3D_Fini(); // waits for the GPU
   FreePending();
   gfxSetWide(false); // the screen as others draw on it
+  gfxSet3D(false);
+  target_right = NULL; // (freed by C3D_Fini, like target)
+  stereo = false;
+  draw_eye = PGL_EYE_BOTH;
 
   for (k = 0; k < texture_count; ++k)
   {
@@ -1827,7 +1984,13 @@ static void Present(void)
   C3D_SyncDisplayTransfer((u32 *) target->frameBuf.colorBuf, dim,
                           (u32 *) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), dim,
                           target->transferFlags);
-  gfxScreenSwapBuffers(GFX_TOP, false);
+
+  // The right eye's image to the right framebuffer (gfxSet3D is on).
+  if (stereo)
+    C3D_SyncDisplayTransfer((u32 *) target_right->frameBuf.colorBuf, dim,
+                            (u32 *) gfxGetFramebuffer(GFX_TOP, GFX_RIGHT, NULL, NULL), dim,
+                            target->transferFlags);
+  gfxScreenSwapBuffers(GFX_TOP, stereo);
   last_present = svcGetSystemTick();
 
   wait_ticks += last_present - start;
@@ -1855,6 +2018,9 @@ void pglSwapBuffers(void)
     return;
   }
 
+  // The last draws (the tint) in both eyes, whatever the game left.
+  pglDrawEye(PGL_EYE_BOTH);
+
   if (before_swap)
     before_swap();
 
@@ -1866,6 +2032,8 @@ void pglSwapBuffers(void)
   // could start before they ended: what is drawn last, the weapon and the
   // nearest sprites, flickered, half there, now and then).
   target->used = false;
+  if (target_right)
+    target_right->used = false;
 
   {
     const u64 start = svcGetSystemTick();
@@ -2345,6 +2513,7 @@ static void ScreenQuad(const float *color, float z, int write, bool blend, bool 
   }
 
   UploadMatrix(u_mvp, identity);
+  C3D_FVUnifSet(GPU_VERTEX_SHADER, u_stereo, 0, 0, 0, 0); // (back at the next draw: DirtyAll)
   C3D_TexBind(0, NULL);
   {
     C3D_TexEnv env;
@@ -2379,15 +2548,15 @@ static void ScreenQuad(const float *color, float z, int write, bool blend, bool 
     C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
   }
 
-  C3D_SetViewport(0, 0, TOP_HEIGHT, TARGET_WIDTH);
+  SetViewportRec(0, 0, TOP_HEIGHT, TARGET_WIDTH);
   if (scissor)
   {
     RotateRect(scissor_box, r);
     ClipRect(r, TOP_HEIGHT, TARGET_WIDTH);
-    C3D_SetScissor(GPU_SCISSOR_NORMAL, r[0], r[1], r[0] + r[2], r[1] + r[3]);
+    SetScissorRec(r[0], r[1], r[0] + r[2], r[1] + r[3]);
   }
 
-  C3D_DrawArrays(GPU_TRIANGLE_STRIP, vertex_count, 4);
+  DrawArrays(GPU_TRIANGLE_STRIP, vertex_count, 4);
   vertex_count += 4;
   ++frame_draws;
   LogDraw(blend ? "screen tint" : "clear quad", -1, 4);
@@ -4188,7 +4357,7 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
     return;
 
   FinishDrawing();
-  color_buffer = (const u32 *) target->frameBuf.colorBuf;
+  color_buffer = (const u32 *) EyeTarget()->frameBuf.colorBuf;
 
   for (j = 0; j < height; ++j)
   {

@@ -60,6 +60,8 @@ static void n3ds_gl_swap(void)
 
     pglSetWide(n3ds_gpu_wide && n3ds_wide_supported());  // (the option may change)
     pglSwapBuffers();
+    // The next frame in stereo with the 3D slider up (instead of wide).
+    pglSetStereo(n3ds_stereo_wanted());
     pglFrameTimes(&work_us, &gpu_us);
     n3ds_present_bottom((const uint8_t *) curpalettefaded, work_us, gpu_us);
 }

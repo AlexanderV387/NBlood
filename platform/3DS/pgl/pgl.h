@@ -33,6 +33,27 @@ void pglDeleteContext(void);
 // effect at the next frame.
 void pglSetWide(bool wide);
 void pglSwapBuffers(void);
+
+// Stereo 3D on the top screen (the 3D slider up): a right eye's target
+// beside the left one; not with the wide mode, which it turns off while
+// on. Takes effect at the next frame; pglStereo says whether that frame
+// will be in stereo.
+void pglSetStereo(bool on);
+bool pglStereo(void);
+
+// Which eye the next draws go to. Each frame begins with PGL_EYE_BOTH:
+// every draw made in both eyes' targets (the HUD, the menus). The 3D
+// view is drawn once with PGL_EYE_LEFT, once with PGL_EYE_RIGHT, then
+// PGL_EYE_BOTH again. False (and both eyes) without stereo.
+enum { PGL_EYE_LEFT, PGL_EYE_RIGHT, PGL_EYE_BOTH };
+bool pglDrawEye(int eye);
+
+// Stereo 3D's near limit, for the eye being drawn: what is nearer than
+// near_w (the eye's w) moves by shift * (1 - w / near_w) (in x / w at the
+// screen's scale): the eye's offset undone there, so it comes no further
+// out of the screen than near_w. Zero shift: off (the HUD).
+void pglStereoNear(float shift, float near_w);
+
 void *pglGetProcAddress(const char *name);
 
 // The next frames' draws, each with its states, in the log (printf).

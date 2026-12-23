@@ -168,6 +168,22 @@ extern int32_t n3ds_touch_turn;     // sliding on the bottom screen turns
 extern int32_t n3ds_touch_speed;    // 1-10
 extern int32_t n3ds_run_mode;       // see N3DS_RUN_*
 extern int32_t n3ds_gpu_wide;       // GPU mode: the top screen at 800x240
+extern int32_t n3ds_stereo;         // GPU mode: stereo 3D with the 3D slider up
+extern int32_t n3ds_stereo_sep;     // half the eye distance at full slider (map units)
+extern int32_t n3ds_stereo_conv;    // what is this far (map units) is at screen depth
+extern int32_t n3ds_stereo_near;    // nearer than this (map units): no more pop-out
+
+// Stereo 3D (GPU mode): whether this frame draws the 3D view once per eye
+// (n3ds_stereo on, the 3D slider up); the slider's state, 0 to 1.
+int n3ds_stereo_wanted(void);
+float n3ds_slider(void);
+
+// The 3D view of each eye (0 left, 1 right): its draws to that eye, and
+// the eye's sideways offset from the camera (map units, right positive).
+// viewing_range: the engine's (viewingrange), for the screen-depth shift.
+// n3ds_stereo_end: back to drawing in both eyes.
+int n3ds_stereo_begin_eye(int eye, int32_t viewing_range, int32_t *offset);
+void n3ds_stereo_end(void);
 
 // The top screen's wide mode (800x240) exists: not on the original 2DS.
 int n3ds_wide_supported(void);

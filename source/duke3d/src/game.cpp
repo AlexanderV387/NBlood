@@ -1126,6 +1126,36 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
                 LOG_F(ERROR, "EVENT_DISPLAYROOMS return value must be 0 or 1, all other values are reserved.");
 #endif
 
+#ifdef __3DS__
+            // Stereo 3D (GPU mode, the 3D slider up): the view once per
+            // eye, the camera moved sideways by the eye's offset; the HUD
+            // after it is drawn once, in both eyes.
+            vec3_t const  stereoCenter = CAMERA(pos);
+            int16_t const stereoSect   = CAMERA(sect);
+            int stereoEyes = (videoGetRenderMode() == REND_POLYMOST && n3ds_stereo_wanted()) ? 2 : 1;
+
+            for (int stereoEye = 0; stereoEye < stereoEyes; stereoEye++)
+            {
+            if (stereoEyes == 2)
+            {
+                int32_t eyeOffset;
+
+                if (!n3ds_stereo_begin_eye(stereoEye, viewingrange, &eyeOffset))
+                    stereoEyes = 1;  // not yet (pgl's next frame): once, in both eyes
+                else
+                {
+                    int const eyeAng = fix16_to_int(CAMERA(q16ang)) & 2047;
+                    int16_t   eyeSect = stereoSect;
+
+                    // The camera's right: (-sin, cos) in Build's map.
+                    CAMERA(pos.x) = stereoCenter.x - mulscale14(sintable[eyeAng], eyeOffset);
+                    CAMERA(pos.y) = stereoCenter.y + mulscale14(sintable[(eyeAng + 512) & 2047], eyeOffset);
+                    updatesector(CAMERA(pos.x), CAMERA(pos.y), &eyeSect);
+                    CAMERA(sect) = eyeSect >= 0 ? eyeSect : stereoSect;
+                }
+            }
+#endif
+
             G_HandleMirror(CAMERA(pos.x), CAMERA(pos.y), CAMERA(pos.z), CAMERA(q16ang), CAMERA(q16horiz), smoothRatio);
             G_ClearGotMirror();
 #ifdef LEGACY_ROR
@@ -1153,6 +1183,13 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
             drawing_ror = 0;
 #endif
             renderDrawMasks();
+#endif
+#ifdef __3DS__
+            }
+
+            CAMERA(pos)  = stereoCenter;
+            CAMERA(sect) = stereoSect;
+            n3ds_stereo_end();
 #endif
         }
 

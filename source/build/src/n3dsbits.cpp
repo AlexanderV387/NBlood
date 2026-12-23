@@ -7,6 +7,13 @@
 #include "sdl_inc.h"
 
 #include <3ds.h>
+#include <math.h>
+// pgl's stereo 3D (platform/3DS/pgl/pgl.h, which needs OpenGL's types).
+extern "C" {
+bool pglDrawEye(int eye);
+void pglStereoNear(float shift, float near_w);
+enum { PGL_EYE_LEFT, PGL_EYE_RIGHT, PGL_EYE_BOTH };
+}
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -42,6 +49,10 @@ int32_t n3ds_touch_turn   = 0;
 int32_t n3ds_touch_speed  = 4;
 int32_t n3ds_run_mode     = N3DS_RUN_HOLD;
 int32_t n3ds_gpu_wide     = 1;
+int32_t n3ds_stereo       = 1;
+int32_t n3ds_stereo_sep   = 16;
+int32_t n3ds_stereo_conv  = 768;
+int32_t n3ds_stereo_near  = 640;
 
 int (*n3ds_draw_bottom)(uint8_t *screen);
 int (*n3ds_in_game)(void);
@@ -1325,6 +1336,68 @@ int n3ds_wide_supported(void)
     }
 
     return supported;
+}
+
+float n3ds_slider(void)
+{
+    return osGet3DSliderState();
+}
+
+int n3ds_stereo_wanted(void)
+{
+    return n3ds_stereo && n3ds_slider() > 0.f;
+}
+
+// Polymost's projection, shifted sideways in clip space by this (times w)
+// for the eye being drawn: what is n3ds_stereo_conv away lands at screen
+// depth in both eyes (polymost.cpp, resizeglcheck).
+extern float polymost_stereo_shift;
+extern float polymost_stereo_scale;
+
+// Polymost's w (its eye depth) per map unit: a wall the player stands
+// against (~164 units) is at about 0.01.
+#define POLYMOST_W_PER_UNIT (1.f / 16384.f)
+
+int n3ds_stereo_begin_eye(int eye, int32_t viewing_range, int32_t *offset_out)
+{
+    *offset_out = 0;
+
+    if (!pglDrawEye(eye ? PGL_EYE_RIGHT : PGL_EYE_LEFT))
+    {
+        polymost_stereo_shift = 0.f;
+        return 0;
+    }
+
+    float const offset = (eye ? 1.f : -1.f) * n3ds_stereo_sep * n3ds_slider();
+
+    // A point d ahead is offset/d off to the side in tangent units; the
+    // screen spans viewing_range/65536 of them each side of the middle.
+    float const scale = viewing_range > 0 ? 65536.f / viewing_range : 1.f;
+
+    polymost_stereo_shift = offset * scale / (n3ds_stereo_conv > 0 ? n3ds_stereo_conv : 1);
+
+    // Each eye's view a little larger than the screen, by its shift: the
+    // shifted image still covers the edges (garbage showed at the left).
+    polymost_stereo_scale = 1.f + fabsf(polymost_stereo_shift) * 1.25f;
+
+    // Nearer than n3ds_stereo_near: no more parallax than there (the near
+    // shift is the camera offset's, at the screen's scale, per 1/w).
+    if (n3ds_stereo_near > 0)
+        pglStereoNear(offset * scale * POLYMOST_W_PER_UNIT * polymost_stereo_scale,
+                      n3ds_stereo_near * POLYMOST_W_PER_UNIT);
+    else
+        pglStereoNear(0.f, 0.f);
+
+    *offset_out = (int32_t) lrintf(offset);
+    return 1;
+}
+
+void n3ds_stereo_end(void)
+{
+    polymost_stereo_shift = 0.f;
+    polymost_stereo_scale = 1.f;
+    pglStereoNear(0.f, 0.f);
+    pglDrawEye(PGL_EYE_BOTH);
 }
 
 void n3ds_release_top(void)

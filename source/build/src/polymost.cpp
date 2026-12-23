@@ -1534,6 +1534,12 @@ static float get_projhack_ratio(void)
     return 1.f;
 }
 
+#ifdef __3DS__
+// Stereo 3D: the eye's sideways shift in clip space (n3ds_stereo_begin_eye).
+float polymost_stereo_shift;
+float polymost_stereo_scale = 1.f;  // the eye's view enlarged to cover the edges
+#endif
+
 static void resizeglcheck(void)
 {
 #ifndef EDUKE32_GLES
@@ -1586,6 +1592,10 @@ static void resizeglcheck(void)
     m[0][0] = 1.f;
     m[1][1] = fxdimen / (fydimen * ratio);
     m[2][0] = 2.f * ghoriz2 * gstang / fxdimen;
+#ifdef __3DS__
+    m[0][0] *= polymost_stereo_scale;
+    m[2][0] = m[2][0] * polymost_stereo_scale + polymost_stereo_shift;  // this eye's screen-depth shift
+#endif
     m[2][1] = 2.f * (ghoriz2 * gctang + ghorizcorrect) / fydimen;
     m[2][2] = (farclip + nearclip) / (farclip - nearclip);
     m[2][3] = 1.f;
